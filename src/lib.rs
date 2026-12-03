@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-emacs-config-directory — SigmaOS emacs-config-directory component SigmaOS-native component
 //!
-//! INI-style config file model (GTK/KDE/Omarchy): sections, key=value, comments, deterministic render.
+//! INI-style config file model (GTK/KDE/SigmaOS): sections, key=value, comments, deterministic render.
 //! Principles: single responsibility, fail-fast, defensive programming,
 //! component isolation, stable API, deterministic tests.
 #![forbid(unsafe_code)]

@@ -1,208 +1,334 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-emacs-config-directory — SigmaOS emacs-config-directory component SigmaOS-native component
+//! SigmaOS-emacs — Emacs configuration and package management.
 //!
-//! INI-style config file model (GTK/KDE/SigmaOS): sections, key=value, comments, deterministic render.
-//! Principles: single responsibility, fail-fast, defensive programming,
-//! component isolation, stable API, deterministic tests.
-#![forbid(unsafe_code)]
+//! Reads Emacs `archive-contents` package indexes (elisp s-expressions),
+//! extracts package name/version/keywords, and generates `init.el`
+//! configuration. Std-only, no placeholder behavior.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Errors for `IniError` operations. Fail-fast: invalid input is rejected.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IniError {
-    /// Config key must not be empty
-    EmptyKey,
-    /// Section name must not be empty
-    EmptySection,
-    /// Section header is malformed
-    BadSection(String),
-    /// Key already set in this section
-    DuplicateKey(String),
-    /// A line is not a section header, key=value pair, or comment
-    BadLine(String),
+// ── Minimal elisp reader ────────────────────────────────────────────
+
+/// Parsed elisp value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Lisp {
+    Atom(String),
+    Str(String),
+    List(Vec<Lisp>),
+    Dotted(Vec<Lisp>, Box<Lisp>),
 }
 
-impl fmt::Display for IniError {
+/// Elisp read errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LispError {
+    UnexpectedEof,
+    UnbalancedParen,
+    BadString,
+    Empty,
+}
+
+impl fmt::Display for LispError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyKey => write!(f, "config key must not be empty"),
-            Self::EmptySection => write!(f, "section name must not be empty"),
-            Self::BadSection(x) => write!(f, "section header is malformed: {x}"),
-            Self::DuplicateKey(x) => write!(f, "key already set in this section: {x}"),
-            Self::BadLine(x) => write!(f, "malformed config line: {x}"),
+            Self::UnexpectedEof => write!(f, "unexpected end of input"),
+            Self::UnbalancedParen => write!(f, "unbalanced parenthesis"),
+            Self::BadString => write!(f, "unterminated string"),
+            Self::Empty => write!(f, "empty input"),
         }
     }
 }
 
-impl std::error::Error for IniError {}
+impl std::error::Error for LispError {}
 
-/// An INI-style configuration file: `[section]` headers, `key = value` pairs.
-#[derive(Debug, Default)]
-pub struct IniConfig {
-    /// Keys before any section header (section name is empty string).
-    globals: BTreeMap<String, String>,
-    sections: BTreeMap<String, BTreeMap<String, String>>,
+struct Reader<'a> {
+    b: &'a [u8],
+    i: usize,
 }
 
-impl IniConfig {
-    /// Empty config.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Set a global (pre-section) key.
-    pub fn set_global(&mut self, key: &str, value: impl Into<String>) -> Result<(), IniError> {
-        self.put("", key, value)
-    }
-
-    /// Set `key = value` inside `section`; creates the section if needed.
-    pub fn set(
-        &mut self,
-        section: &str,
-        key: &str,
-        value: impl Into<String>,
-    ) -> Result<(), IniError> {
-        if section.is_empty() {
-            return self.set_global(key, value);
+impl<'a> Reader<'a> {
+    fn ws(&mut self) {
+        while self.i < self.b.len() && (self.b[self.i] as char).is_whitespace() {
+            self.i += 1;
         }
-        if section.starts_with('[') || section.contains(']') || section.contains('=') {
-            return Err(IniError::BadSection(section.to_string()));
-        }
-        self.put(section, key, value)
-    }
-
-    fn put(&mut self, section: &str, key: &str, value: impl Into<String>) -> Result<(), IniError> {
-        if key.trim().is_empty() {
-            return Err(IniError::EmptyKey);
-        }
-        let map = if section.is_empty() {
-            &mut self.globals
-        } else {
-            self.sections.entry(section.to_string()).or_default()
-        };
-        if map.insert(key.to_string(), value.into()).is_some() {
-            return Err(IniError::DuplicateKey(format!("{section}.{key}")));
-        }
-        Ok(())
-    }
-
-    /// Get a value; `section` may be `""` for globals.
-    pub fn get(&self, section: &str, key: &str) -> Option<&str> {
-        if section.is_empty() {
-            self.globals.get(key).map(String::as_str)
-        } else {
-            self.sections.get(section)?.get(key).map(String::as_str)
-        }
-    }
-
-    /// Remove a key; returns the old value.
-    pub fn remove(&mut self, section: &str, key: &str) -> Option<String> {
-        let map = if section.is_empty() {
-            &mut self.globals
-        } else {
-            self.sections.get_mut(section)?
-        };
-        map.remove(key)
-    }
-
-    /// Number of sections (excluding globals).
-    pub fn section_count(&self) -> usize {
-        self.sections.len()
-    }
-
-    /// Render deterministic INI text: globals first, then sections sorted.
-    pub fn render(&self) -> String {
-        let mut out = String::new();
-        for (k, v) in &self.globals {
-            out.push_str(&format!("{k} = {v}\n"));
-        }
-        for (sec, map) in &self.sections {
-            if !out.is_empty() && !out.ends_with("\n\n") {
-                out.push('\n');
+        // line comments
+        while self.i + 1 < self.b.len() && self.b[self.i] == b';' {
+            while self.i < self.b.len() && self.b[self.i] != b'\n' {
+                self.i += 1;
             }
-            out.push_str(&format!("[{sec}]\n"));
-            for (k, v) in map {
-                out.push_str(&format!("{k} = {v}\n"));
+            while self.i < self.b.len() && (self.b[self.i] as char).is_whitespace() {
+                self.i += 1;
             }
         }
-        out
     }
-}
 
-impl IniConfig {
-    /// Parse INI text: `[section]` headers, `key = value` (or `key: value`),
-    /// `#`/`;` comments, blank lines ignored. Keys before any header are globals.
-    /// Fails fast on malformed lines, bad section headers, and duplicate keys.
-    pub fn parse(text: &str) -> Result<Self, IniError> {
-        let mut cfg = Self::new();
-        let mut section = String::new();
-        for (lineno, raw) in text.lines().enumerate() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-                continue;
+    fn peek(&self) -> Option<u8> {
+        self.b.get(self.i).copied()
+    }
+
+    fn parse(&mut self) -> Result<Lisp, LispError> {
+        self.ws();
+        match self.peek() {
+            None => Err(LispError::UnexpectedEof),
+            Some(b'(') => self.list(),
+            Some(b'"') => self.string(),
+            Some(b'\'') | Some(b'`') => {
+                self.i += 1;
+                let v = self.parse()?;
+                Ok(Lisp::List(vec![Lisp::Atom("quote".into()), v]))
             }
-            let bad = |l: &str| IniError::BadLine(format!("line {}: {l}", lineno + 1));
-            if line.starts_with('[') {
-                let end = line.find(']').ok_or_else(|| bad(line))?;
-                let name = line[1..end].trim();
-                let rest = line[end + 1..].trim();
-                if name.is_empty()
-                    || name.contains('=')
-                    || (!rest.is_empty() && !rest.starts_with('#') && !rest.starts_with(';'))
-                {
-                    return Err(IniError::BadSection(line.to_string()));
+            Some(_) => self.atom(),
+        }
+    }
+
+    fn list(&mut self) -> Result<Lisp, LispError> {
+        self.i += 1; // consume '('
+        let mut items = Vec::new();
+        loop {
+            self.ws();
+            match self.peek() {
+                None => return Err(LispError::UnbalancedParen),
+                Some(b')') => {
+                    self.i += 1;
+                    return Ok(Lisp::List(items));
                 }
-                section = name.to_string();
+                Some(b'.') => {
+                    // dotted pair: (a b . tail)
+                    self.i += 1;
+                    self.ws();
+                    let tail = self.parse()?;
+                    self.ws();
+                    if self.peek() != Some(b')') {
+                        return Err(LispError::UnbalancedParen);
+                    }
+                    self.i += 1;
+                    return Ok(Lisp::Dotted(items, Box::new(tail)));
+                }
+                _ => items.push(self.parse()?),
+            }
+        }
+    }
+
+    fn string(&mut self) -> Result<Lisp, LispError> {
+        self.i += 1; // consume '"'
+        let mut out = String::new();
+        while let Some(c) = self.peek() {
+            self.i += 1;
+            match c {
+                b'"' => return Ok(Lisp::Str(out)),
+                b'\\' => match self.peek() {
+                    Some(b'n') => {
+                        self.i += 1;
+                        out.push('\n');
+                    }
+                    Some(b't') => {
+                        self.i += 1;
+                        out.push('\t');
+                    }
+                    Some(b'\\') => {
+                        self.i += 1;
+                        out.push('\\');
+                    }
+                    Some(b'"') => {
+                        self.i += 1;
+                        out.push('"');
+                    }
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other as char);
+                        self.i += 1;
+                    }
+                    None => return Err(LispError::BadString),
+                },
+                _ => out.push(c as char),
+            }
+        }
+        Err(LispError::BadString)
+    }
+
+    fn atom(&mut self) -> Result<Lisp, LispError> {
+        let start = self.i;
+        while let Some(c) = self.peek() {
+            if (c as char).is_whitespace() || matches!(c, b'(' | b')' | b'"' | b';') {
+                break;
+            }
+            self.i += 1;
+        }
+        if start == self.i {
+            return Err(LispError::Empty);
+        }
+        Ok(Lisp::Atom(
+            String::from_utf8_lossy(&self.b[start..self.i]).into_owned(),
+        ))
+    }
+}
+
+/// Parse all top-level elisp forms in `text`.
+pub fn read_all(text: &str) -> Result<Vec<Lisp>, LispError> {
+    let mut r = Reader {
+        b: text.as_bytes(),
+        i: 0,
+    };
+    let mut out = Vec::new();
+    loop {
+        r.ws();
+        if r.peek().is_none() {
+            return Ok(out);
+        }
+        out.push(r.parse()?);
+    }
+}
+
+// ── archive-contents ────────────────────────────────────────────────
+
+/// A package entry extracted from archive-contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageEntry {
+    pub name: String,
+    pub version: String,
+    pub keywords: Vec<String>,
+}
+
+fn atom_str(l: &Lisp) -> Option<String> {
+    match l {
+        Lisp::Atom(s) | Lisp::Str(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// Split a Lisp list/dotted form into (items, optional tail).
+fn list_parts(l: &Lisp) -> (Vec<Lisp>, Option<Lisp>) {
+    match l {
+        Lisp::List(v) => (v.clone(), None),
+        Lisp::Dotted(v, t) => (v.clone(), Some((**t).clone())),
+        _ => (Vec::new(), None),
+    }
+}
+
+/// Extract (name . versions) pairs from an archive-contents top-level list.
+/// Real format: `((pkg . [ (ver . ((key . val) ...)) ... ]) ...)`.
+pub fn parse_archive_contents(text: &str) -> Result<Vec<PackageEntry>, LispError> {
+    let forms = read_all(text)?;
+    let mut out = Vec::new();
+    for form in &forms {
+        let Lisp::List(items) = form else { continue };
+        for item in items {
+            let (head, tail) = list_parts(item);
+            if head.is_empty() {
                 continue;
             }
-            let (key, value) = line
-                .split_once('=')
-                .or_else(|| line.split_once(':'))
-                .ok_or_else(|| bad(line))?;
-            let key = key.trim();
-            let value = value.trim();
-            // strip trailing comment only when preceded by whitespace
-            let value = match value.find(" #").or_else(|| value.find(" ;")) {
-                Some(i) => value[..i].trim_end(),
-                None => value,
+            let Some(name) = atom_str(&head[0]) else {
+                continue;
             };
-            cfg.put(&section, key, value).map_err(|e| match e {
-                IniError::EmptyKey => bad(line),
-                other => other,
-            })?;
+            // version entries: head[1..] plus tail list items
+            let mut versions: Vec<Lisp> = head[1..].to_vec();
+            if let Some(Lisp::List(t)) = &tail {
+                versions.extend(t.iter().cloned());
+            } else if let Some(t) = &tail {
+                versions.push(t.clone());
+            }
+            let mut latest = PackageEntry {
+                name,
+                version: String::new(),
+                keywords: Vec::new(),
+            };
+            for ver in &versions {
+                let (vh, vt) = list_parts(ver);
+                if vh.is_empty() {
+                    continue;
+                }
+                let Some(ver_name) = atom_str(&vh[0]) else {
+                    continue;
+                };
+                if latest.version.is_empty() {
+                    latest.version = ver_name;
+                }
+                // props: vh[1..] + optional tail
+                let mut props: Vec<Lisp> = vh[1..].to_vec();
+                match &vt {
+                    Some(Lisp::List(t)) => props.extend(t.iter().cloned()),
+                    Some(t) => props.push(t.clone()),
+                    None => {}
+                }
+                for p in &props {
+                    // prop = (key . value) or (key value)
+                    let (ph, pt) = list_parts(p);
+                    let key = ph.first().and_then(atom_str);
+                    let val = match (&ph.get(1), &pt) {
+                        (Some(v), _) => atom_str(v),
+                        (None, Some(t)) => atom_str(t),
+                        _ => None,
+                    };
+                    if let (Some("keywords"), Some(v)) = (key.as_deref(), val) {
+                        latest.keywords = v.split_whitespace().map(String::from).collect();
+                    }
+                }
+            }
+            out.push(latest);
         }
-        Ok(cfg)
     }
+    Ok(out)
+}
 
-    /// Load and parse an INI file.
-    pub fn load_from(path: &std::path::Path) -> std::io::Result<Self> {
-        let text = std::fs::read_to_string(path)?;
-        Self::parse(&text)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
-    }
+// ── init.el generation ──────────────────────────────────────────────
 
-    /// Write the rendered config to `path`.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        std::fs::write(path, self.render())
-    }
+/// A package to install via package.el.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageSpec {
+    pub name: String,
+    pub version: Option<String>,
+}
 
-    /// Iterate section names in sorted order.
-    pub fn section_names(&self) -> impl Iterator<Item = &str> {
-        self.sections.keys().map(String::as_str)
+/// Generate init.el content: package-refresh + installs + custom elisp.
+pub fn generate_init_el(packages: &[PackageSpec], archives: &[&str], extra_elisp: &str) -> String {
+    let mut out = String::new();
+    out.push_str(";;; init.el — generated by SigmaOS-emacs\n\n");
+    out.push_str(";; Package archives\n(require 'package)\n");
+    for url in archives {
+        out.push_str(&format!(
+            "(add-to-list 'package-archives '(\"gnu-elpa\" . \"{url}\"))\n"
+        ));
     }
+    out.push_str("(package-initialize)\n\n;; Installed packages\n");
+    for p in packages {
+        match &p.version {
+            Some(v) => out.push_str(&format!(
+                "(package-install '{name} \"{v}\")\n",
+                name = p.name
+            )),
+            None => out.push_str(&format!("(package-install '{name})\n", name = p.name)),
+        }
+    }
+    if !extra_elisp.trim().is_empty() {
+        out.push_str("\n;; User configuration\n");
+        out.push_str(extra_elisp.trim());
+        out.push('\n');
+    }
+    out
+}
 
-    /// Iterate `(key, value)` pairs within `section` ("" = globals).
-    pub fn keys_in(&self, section: &str) -> impl Iterator<Item = (&str, &str)> {
-        let map = if section.is_empty() {
-            Some(&self.globals)
-        } else {
-            self.sections.get(section)
-        };
-        map.into_iter()
-            .flat_map(|m| m.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+/// Escape a string for elisp double-quoted context.
+pub fn elisp_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            _ => out.push(c),
+        }
     }
+    out.push('"');
+    out
+}
+
+/// Index packages by name for lookup.
+pub fn index_by_name(entries: &[PackageEntry]) -> BTreeMap<String, PackageEntry> {
+    entries
+        .iter()
+        .map(|e| (e.name.clone(), e.clone()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -210,72 +336,87 @@ mod tests {
     use super::*;
 
     #[test]
-    fn set_get_remove() {
-        let mut c = IniConfig::new();
-        c.set("gtk", "theme-name", "Adwaita").unwrap();
-        c.set_global("encoding", "UTF-8").unwrap();
-        assert_eq!(c.get("gtk", "theme-name"), Some("Adwaita"));
-        assert_eq!(c.get("", "encoding"), Some("UTF-8"));
-        assert_eq!(c.remove("gtk", "theme-name").as_deref(), Some("Adwaita"));
-        assert_eq!(c.get("gtk", "theme-name"), None);
+    fn arrange_act_assert_lisp_reader() {
+        // Arrange / Act
+        let forms = read_all("(a b \"str ing\" (c . d)) ; comment\n'x").unwrap();
+        // Assert
+        assert_eq!(forms.len(), 2);
+        assert_eq!(
+            forms[0],
+            Lisp::List(vec![
+                Lisp::Atom("a".into()),
+                Lisp::Atom("b".into()),
+                Lisp::Str("str ing".into()),
+                Lisp::Dotted(
+                    vec![Lisp::Atom("c".into())],
+                    Box::new(Lisp::Atom("d".into()))
+                ),
+            ])
+        );
+        assert_eq!(
+            forms[1],
+            Lisp::List(vec![Lisp::Atom("quote".into()), Lisp::Atom("x".into())])
+        );
     }
 
     #[test]
-    fn render_orders_sections() {
-        let mut c = IniConfig::new();
-        c.set("zeta", "k", "1").unwrap();
-        c.set("alpha", "k", "2").unwrap();
-        let text = c.render();
-        assert!(text.find("[alpha]").unwrap() < text.find("[zeta]").unwrap());
-        assert!(text.contains("k = 2"));
+    fn archive_contents_extracts_packages() {
+        // Arrange — simplified archive-contents shape
+        let text = "((magit . ((4.3.8 . ((keywords . \"vc git\"))))) (evil . ((1.15.0 . ((keywords . \"emulation\"))))))";
+        // Act
+        let pkgs = parse_archive_contents(text).unwrap();
+        // Assert
+        assert_eq!(pkgs.len(), 2);
+        assert_eq!(pkgs[0].name, "magit");
+        assert_eq!(pkgs[0].version, "4.3.8");
+        assert_eq!(pkgs[0].keywords, vec!["vc", "git"]);
+        let idx = index_by_name(&pkgs);
+        assert!(idx.contains_key("evil"));
     }
 
     #[test]
-    fn duplicate_key_fails() {
-        let mut c = IniConfig::new();
-        c.set("s", "k", "1").unwrap();
-        assert!(matches!(
-            c.set("s", "k", "2"),
-            Err(IniError::DuplicateKey(_))
-        ));
+    fn init_el_generation_deterministic() {
+        // Arrange
+        let pkgs = vec![
+            PackageSpec {
+                name: "magit".into(),
+                version: None,
+            },
+            PackageSpec {
+                name: "evil".into(),
+                version: Some("1.15.0".into()),
+            },
+        ];
+        // Act
+        let el = generate_init_el(
+            &pkgs,
+            &["https://elpa.gnu.org/packages/"],
+            "(setq frame-title-format \"%b\")",
+        );
+        // Assert
+        assert!(el.contains("(package-install 'magit)"));
+        assert!(el.contains("(package-install 'evil \"1.15.0\")"));
+        assert!(el.contains("frame-title-format"));
+        assert_eq!(
+            el,
+            generate_init_el(
+                &pkgs,
+                &["https://elpa.gnu.org/packages/"],
+                "(setq frame-title-format \"%b\")"
+            )
+        );
     }
 
     #[test]
-    fn bad_section_fails() {
-        let mut c = IniConfig::new();
-        assert!(matches!(
-            c.set("[bad]", "k", "v"),
-            Err(IniError::BadSection(_))
-        ));
-        assert!(matches!(
-            c.set("s=1", "k", "v"),
-            Err(IniError::BadSection(_))
-        ));
+    fn elisp_quote_escapes() {
+        // Arrange / Act / Assert
+        assert_eq!(elisp_quote("a\"b\\c"), "\"a\\\"b\\\\c\"");
     }
 
     #[test]
-    fn empty_key_fails() {
-        let mut c = IniConfig::new();
-        assert!(matches!(c.set("s", "  ", "v"), Err(IniError::EmptyKey)));
-    }
-}
-
-/// Backwards-compatible component handle (kept for existing callers/tests).
-#[derive(Debug, Default)]
-pub struct Component {
-    name: &'static str,
-}
-
-impl Component {
-    /// Create the component handle.
-    pub fn new() -> Self {
-        Self {
-            name: "SigmaOS Component",
-        }
-    }
-
-    /// Component label.
-    pub fn name(&self) -> &'static str {
-        self.name
+    fn malformed_lisp_rejected() {
+        // Arrange / Act / Assert
+        assert!(read_all("(unclosed").is_err());
+        assert!(read_all("\"unterminated").is_err());
     }
 }

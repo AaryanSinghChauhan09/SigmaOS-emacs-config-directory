@@ -6,8 +6,8 @@
 //! component isolation, stable API, deterministic tests.
 #![forbid(unsafe_code)]
 
-use std::fmt;
 use std::collections::BTreeMap;
+use std::fmt;
 
 /// Errors for `IniError` operations. Fail-fast: invalid input is rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +45,9 @@ pub struct IniConfig {
 
 impl IniConfig {
     /// Empty config.
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// Set a global (pre-section) key.
     pub fn set_global(&mut self, key: &str, value: impl Into<String>) -> Result<(), IniError> {
@@ -53,20 +55,25 @@ impl IniConfig {
     }
 
     /// Set `key = value` inside `section`; creates the section if needed.
-    pub fn set(&mut self, section: &str, key: &str, value: impl Into<String>)
-        -> Result<(), IniError>
-    {
-        if section.is_empty() { return self.set_global(key, value); }
+    pub fn set(
+        &mut self,
+        section: &str,
+        key: &str,
+        value: impl Into<String>,
+    ) -> Result<(), IniError> {
+        if section.is_empty() {
+            return self.set_global(key, value);
+        }
         if section.starts_with('[') || section.contains(']') || section.contains('=') {
             return Err(IniError::BadSection(section.to_string()));
         }
         self.put(section, key, value)
     }
 
-    fn put(&mut self, section: &str, key: &str, value: impl Into<String>)
-        -> Result<(), IniError>
-    {
-        if key.trim().is_empty() { return Err(IniError::EmptyKey); }
+    fn put(&mut self, section: &str, key: &str, value: impl Into<String>) -> Result<(), IniError> {
+        if key.trim().is_empty() {
+            return Err(IniError::EmptyKey);
+        }
         let map = if section.is_empty() {
             &mut self.globals
         } else {
@@ -98,7 +105,9 @@ impl IniConfig {
     }
 
     /// Number of sections (excluding globals).
-    pub fn section_count(&self) -> usize { self.sections.len() }
+    pub fn section_count(&self) -> usize {
+        self.sections.len()
+    }
 
     /// Render deterministic INI text: globals first, then sections sorted.
     pub fn render(&self) -> String {
@@ -107,7 +116,9 @@ impl IniConfig {
             out.push_str(&format!("{k} = {v}\n"));
         }
         for (sec, map) in &self.sections {
-            if !out.is_empty() && !out.ends_with("\n\n") { out.push('\n'); }
+            if !out.is_empty() && !out.ends_with("\n\n") {
+                out.push('\n');
+            }
             out.push_str(&format!("[{sec}]\n"));
             for (k, v) in map {
                 out.push_str(&format!("{k} = {v}\n"));
@@ -146,14 +157,23 @@ mod tests {
     fn duplicate_key_fails() {
         let mut c = IniConfig::new();
         c.set("s", "k", "1").unwrap();
-        assert!(matches!(c.set("s", "k", "2"), Err(IniError::DuplicateKey(_))));
+        assert!(matches!(
+            c.set("s", "k", "2"),
+            Err(IniError::DuplicateKey(_))
+        ));
     }
 
     #[test]
     fn bad_section_fails() {
         let mut c = IniConfig::new();
-        assert!(matches!(c.set("[bad]", "k", "v"), Err(IniError::BadSection(_))));
-        assert!(matches!(c.set("s=1", "k", "v"), Err(IniError::BadSection(_))));
+        assert!(matches!(
+            c.set("[bad]", "k", "v"),
+            Err(IniError::BadSection(_))
+        ));
+        assert!(matches!(
+            c.set("s=1", "k", "v"),
+            Err(IniError::BadSection(_))
+        ));
     }
 
     #[test]
@@ -161,7 +181,6 @@ mod tests {
         let mut c = IniConfig::new();
         assert!(matches!(c.set("s", "  ", "v"), Err(IniError::EmptyKey)));
     }
-
 }
 
 /// Backwards-compatible component handle (kept for existing callers/tests).
@@ -173,7 +192,9 @@ pub struct Component {
 impl Component {
     /// Create the component handle.
     pub fn new() -> Self {
-        Self { name: "SigmaOS Component" }
+        Self {
+            name: "SigmaOS Component",
+        }
     }
 
     /// Component label.

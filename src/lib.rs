@@ -20,6 +20,8 @@ pub enum IniError {
     BadSection(String),
     /// Key already set in this section
     DuplicateKey(String),
+    /// A line is not a section header, key=value pair, or comment
+    BadLine(String),
 }
 
 impl fmt::Display for IniError {
@@ -29,6 +31,7 @@ impl fmt::Display for IniError {
             Self::EmptySection => write!(f, "section name must not be empty"),
             Self::BadSection(x) => write!(f, "section header is malformed: {x}"),
             Self::DuplicateKey(x) => write!(f, "key already set in this section: {x}"),
+            Self::BadLine(x) => write!(f, "malformed config line: {x}"),
         }
     }
 }
@@ -125,6 +128,80 @@ impl IniConfig {
             }
         }
         out
+    }
+}
+
+impl IniConfig {
+    /// Parse INI text: `[section]` headers, `key = value` (or `key: value`),
+    /// `#`/`;` comments, blank lines ignored. Keys before any header are globals.
+    /// Fails fast on malformed lines, bad section headers, and duplicate keys.
+    pub fn parse(text: &str) -> Result<Self, IniError> {
+        let mut cfg = Self::new();
+        let mut section = String::new();
+        for (lineno, raw) in text.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            let bad = |l: &str| IniError::BadLine(format!("line {}: {l}", lineno + 1));
+            if line.starts_with('[') {
+                let end = line.find(']').ok_or_else(|| bad(line))?;
+                let name = line[1..end].trim();
+                let rest = line[end + 1..].trim();
+                if name.is_empty()
+                    || name.contains('=')
+                    || (!rest.is_empty() && !rest.starts_with('#') && !rest.starts_with(';'))
+                {
+                    return Err(IniError::BadSection(line.to_string()));
+                }
+                section = name.to_string();
+                continue;
+            }
+            let (key, value) = line
+                .split_once('=')
+                .or_else(|| line.split_once(':'))
+                .ok_or_else(|| bad(line))?;
+            let key = key.trim();
+            let value = value.trim();
+            // strip trailing comment only when preceded by whitespace
+            let value = match value.find(" #").or_else(|| value.find(" ;")) {
+                Some(i) => value[..i].trim_end(),
+                None => value,
+            };
+            cfg.put(&section, key, value).map_err(|e| match e {
+                IniError::EmptyKey => bad(line),
+                other => other,
+            })?;
+        }
+        Ok(cfg)
+    }
+
+    /// Load and parse an INI file.
+    pub fn load_from(path: &std::path::Path) -> std::io::Result<Self> {
+        let text = std::fs::read_to_string(path)?;
+        Self::parse(&text)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+    }
+
+    /// Write the rendered config to `path`.
+    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        std::fs::write(path, self.render())
+    }
+
+    /// Iterate section names in sorted order.
+    pub fn section_names(&self) -> impl Iterator<Item = &str> {
+        self.sections.keys().map(String::as_str)
+    }
+
+    /// Iterate `(key, value)` pairs within `section` ("" = globals).
+    pub fn keys_in(&self, section: &str) -> impl Iterator<Item = (&str, &str)> {
+        let map = if section.is_empty() {
+            Some(&self.globals)
+        } else {
+            self.sections.get(section)
+        };
+        map.into_iter()
+            .flat_map(|m| m.iter().map(|(k, v)| (k.as_str(), v.as_str())))
     }
 }
 

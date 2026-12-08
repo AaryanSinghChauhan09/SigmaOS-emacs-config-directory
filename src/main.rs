@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! sigmaos-emacs-config-directory — Emacs configuration CLI.
 //!
 //! Commands:

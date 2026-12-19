@@ -1,6 +1,6 @@
 ---
 name: sigmaos-emacs-config-directory-maintenance
-description: Maintain SigmaOS-emacs-config-directory (system): SigmaOS component SigmaOS-emacs-config-directory
+description: "Maintain SigmaOS-emacs-config-directory (system): SigmaOS component SigmaOS-emacs-config-directory"
 ---
 
 # SigmaOS-emacs-config-directory Maintenance & Parity Skill

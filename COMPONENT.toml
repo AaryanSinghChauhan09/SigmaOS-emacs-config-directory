@@ -3,7 +3,7 @@ name = "SigmaOS-emacs-config-directory"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "SigmaOS component SigmaOS-emacs-config-directory"
+description = "sigmaos-emacs-config-directory — Emacs configuration CLI"
 upstream = []
 
 [contract]

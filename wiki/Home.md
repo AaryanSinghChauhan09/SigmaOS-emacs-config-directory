@@ -1,6 +1,6 @@
 # SigmaOS-emacs-config-directory
 
-SigmaOS component SigmaOS-emacs-config-directory
+sigmaos-emacs-config-directory — Emacs configuration CLI.
 
 ## Overview
 

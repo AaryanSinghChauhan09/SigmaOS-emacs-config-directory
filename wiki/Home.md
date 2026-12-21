@@ -4,7 +4,7 @@ sigmaos-emacs-config-directory — Emacs configuration CLI.
 
 ## Overview
 
-`SigmaOS-emacs-config-directory` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-emacs-config-directory` — sigmaos-emacs-config-directory — Emacs configuration CLI. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 

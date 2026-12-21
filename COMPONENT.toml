@@ -7,7 +7,7 @@ description = "sigmaos-emacs-config-directory — Emacs configuration CLI"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-emacs-config-directory"]
 depends_on = []
 
 [maturity]

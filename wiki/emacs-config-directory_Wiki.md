@@ -4,7 +4,7 @@ SigmaOS component SigmaOS-emacs-config-directory
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-emacs-config-directory`
 - **Maturity:** Implemented
 - **Language:** rust
 

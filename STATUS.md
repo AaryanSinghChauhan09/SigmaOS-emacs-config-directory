@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** sigmaos-emacs-config-directory — Emacs configuration CLI
+- **Description:** Emacs configuration CLI
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-emacs-config-directory` · Version `0.1.0` · Kind `text_editor` · Category `Text Editors`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No

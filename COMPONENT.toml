@@ -3,7 +3,7 @@ name = "SigmaOS-emacs-config-directory"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "sigmaos-emacs-config-directory — Emacs configuration CLI"
+description = "Emacs configuration CLI"
 license = "GPL-3.0-or-later"
 upstream = []
 

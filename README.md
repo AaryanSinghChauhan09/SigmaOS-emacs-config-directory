@@ -1,6 +1,6 @@
 # SigmaOS-emacs-config-directory
 
-- **Description:** sigmaos-emacs-config-directory — Emacs configuration CLI
+- **Description:** Emacs configuration CLI
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~545 non-empty LOC
 - **Tests:** `tests/` present
